@@ -1,0 +1,116 @@
+const { Client, GatewayIntentBits, Partials, EmbedBuilder, PermissionsBitField, ChannelType } = require('discord.js');
+require('dotenv').config();
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent
+  ],
+  partials: [Partials.Message, Partials.Channel, Partials.GuildMember, Partials.User]
+});
+
+// Database warn temporaneo in memoria
+const userWarns = new Map();
+
+client.on('ready', () => {
+  console.log(`✅ Bot loggato come ${client.user.tag}`);
+});
+
+// ===== SLASH COMMAND: /logmod =====
+// Devi registrare il comando /logmod con Discord Developer Portal o con un deploy script
+// Esempio struttura comando (vedi discord.js guide):
+// {
+//   name: 'logmod',
+//   description: 'Logga una sanzione moderazione',
+//   options: [
+//     ...
+//   ]
+// }
+
+client.on('interactionCreate', async interaction => {
+  if (!interaction.isChatInputCommand()) return;
+
+  if (interaction.commandName === 'logmod') {
+    const tipo = interaction.options.getString('tipo');
+    const user = interaction.options.getUser('utente');
+    const nomeRoblox = interaction.options.getString('nomeroblox');
+    const motivo = interaction.options.getString('motivo');
+    const giorni = interaction.options.getInteger('giorni') || '-';
+    const forum = interaction.options.getChannel('forum');
+    let contaWarn = 0;
+
+    if (tipo === 'warn') {
+      if (!userWarns.has(user.id)) userWarns.set(user.id, []);
+      userWarns.get(user.id).push({ motivo, by: interaction.user.id, quando: Date.now() });
+      contaWarn = userWarns.get(user.id).length;
+    }
+
+    const embed = new EmbedBuilder()
+      .setTitle(`🛡️ LOG MODERA ${tipo.toUpperCase()}`)
+      .addFields(
+        { name: 'Utente Discord', value: `<@${user.id}> (${user.tag})`, inline: false },
+        { name: 'Nome Roblox', value: nomeRoblox, inline: false },
+        { name: tipo === 'warn' ? 'Warn attuali' : 'Durata', value: tipo === 'warn' ? `${contaWarn}` : `${giorni} giorni`, inline: true },
+        { name: 'Motivo', value: motivo, inline: false }
+      )
+      .setColor(tipo === 'ban' ? 0xFF0000 : (tipo === 'warn' ? 0xffb300 : 0x008080))
+      .setTimestamp();
+
+    await forum.send({ content: `<@${user.id}>`, embeds: [embed] });
+    await interaction.reply({ content: `Log ${tipo} registrato!`, ephemeral: true });
+  }
+});
+
+// ======= AUTOMOD E AUTOPROTEZIONI ==========
+client.on('messageCreate', async message => {
+  if (message.author.bot) return;
+
+  // Anti-tag massivo
+  if ((message.mentions.members.size + message.mentions.users.size) > 6) {
+    await message.member.timeout(20 * 60 * 1000, 'Spam di tag');
+    message.channel.send(`<@${message.author.id}> timeout per spam di tag.`);
+  }
+
+  // Anti-spam messaggi
+  if (!client.lastMessages) client.lastMessages = {};
+  const now = Date.now();
+  if (!client.lastMessages[message.author.id]) client.lastMessages[message.author.id] = [];
+  client.lastMessages[message.author.id].push(now);
+  client.lastMessages[message.author.id] = client.lastMessages[message.author.id].filter(t => now - t < 7000);
+  if (client.lastMessages[message.author.id].length > 6) {
+    await message.member.timeout(20 * 60 * 1000, 'Spam di messaggi');
+    message.channel.send(`<@${message.author.id}> timeout per spam messaggi.`);
+  }
+
+  // Anti-volgarità/insulto/bestemmia
+  const paroleVietate = ['bestemmia', 'parolaccia', 'insulto', 'adulto', 'porno', '18+'];
+  if (paroleVietate.some(w => message.content.toLowerCase().includes(w))) {
+    client._warnLog = client._warnLog || {};
+    client._warnLog[message.author.id] = (client._warnLog[message.author.id] || 0) + 1;
+    if (client._warnLog[message.author.id] === 1) {
+      message.channel.send(`<@&admin> Utente <@${message.author.id}> linguaggio vietato! Sarà bannato se continua.`);
+      setTimeout(async () => {
+        if (client._warnLog[message.author.id] >= 2) {
+          await message.member.ban({ reason: 'Volgarità ripetute' });
+          message.channel.send(`<@${message.author.id}> bannato automaticamente per volgarità.`);
+        }
+      }, 2 * 60 * 1000);
+    }
+  }
+});
+
+// ========== ANTI RAID BASE ============
+client.on('guildMemberAdd', async member => {
+  client._joins = client._joins || [];
+  client._joins.push(Date.now());
+  client._joins = client._joins.filter(t => Date.now() - t < 12000);
+  if (client._joins.length > 6) {
+    const textChan = member.guild.channels.cache.find(c => c.type === ChannelType.GuildText);
+    if (textChan) textChan.send('⚠️ Possibile RAID o attacco in corso!');
+  }
+});
+
+// ========== LOGIN ============
+client.login(process.env.BOT_TOKEN); // usa variabile ambiente per sicurezza
